@@ -1,0 +1,67 @@
+{% extends "base.html" %}
+{% block title %}Rapports{% endblock %}
+{% block breadcrumb %}Rapports{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><div class="eyebrow"><span class="eyebrow-line"></span> RAPPORTS D’AUDIT</div><h1>Rapports</h1><p>Rapports HTML individuels et comparatifs générés à la fin de chaque audit.</p></div>
+</section>
+<section class="panel report-group database-archive">
+  <header class="report-group-heading">
+    <div><h2><i class="bi bi-database"></i> ARCHIVE DE LA BASE DE DONNÉES</h2><small>MongoDB · audit_db.reports</small></div>
+    <span class="status-badge {{ 'status-pass' if mongo_enabled else 'status-warning' }}">{{ 'CONNEXION VÉRIFIÉE' if mongo_enabled else 'HORS LIGNE' }}</span>
+  </header>
+  <div class="database-body">
+    {% if archive_notice %}<p class="database-notice">{{ archive_notice }}</p>{% endif %}
+    {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="database-notice">{{ message }}</p>{% endfor %}{% endwith %}
+    {% if mongo_enabled %}
+      <p>Connexion MongoDB vérifiée au chargement de cette page. Collection <code>audit_db.reports</code>.</p>
+      {% if not admin_token_configured %}
+        <p class="database-notice">Configurez WEBGUARD_ADMIN_TOKEN côté serveur pour autoriser l’accès à l’archive, la migration et la suppression.</p>
+      {% elif not admin_authenticated %}
+        <form class="archive-filters" method="post" action="{{ url_for('database_login') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><label>Jeton administrateur<input type="password" name="admin_token" maxlength="512" autocomplete="current-password" required></label><button class="button-secondary button-compact" type="submit">Ouvrir la session</button></form>
+      {% else %}
+      <div class="archive-session"><span>Session de gestion authentifiée. {{ archived_reports|length }} rapport{{ '' if archived_reports|length == 1 else 's' }} dans l’archive selon le filtre.</span><form method="post" action="{{ url_for('database_logout') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="archive-delete" type="submit">Fermer la session</button></form></div>
+      <form class="archive-filters" method="get" action="{{ url_for('reports') }}">
+        <label>Recherche<input type="search" name="q" value="{{ search_query }}" maxlength="100" placeholder="URL ou identifiant d’audit"></label>
+        <label>Type<select name="type"><option value="all" {{ 'selected' if report_type == 'all' else '' }}>Tous les types</option><option value="individual" {{ 'selected' if report_type == 'individual' else '' }}>Individuel</option><option value="comparative" {{ 'selected' if report_type == 'comparative' else '' }}>Comparatif</option></select></label>
+        <label>Trier par<select name="sort"><option value="date" {{ 'selected' if report_sort == 'date' else '' }}>Date</option><option value="type" {{ 'selected' if report_sort == 'type' else '' }}>Type</option></select></label>
+        <label>Ordre<select name="direction"><option value="desc" {{ 'selected' if report_direction == 'desc' else '' }}>Décroissant</option><option value="asc" {{ 'selected' if report_direction == 'asc' else '' }}>Croissant</option></select></label>
+        <button class="button-secondary button-compact" type="submit">Filtrer</button>
+      </form>
+      <form method="post" action="{{ url_for('migrate_local_reports') }}" onsubmit="return confirm('Importer ou réessayer tous les rapports locaux dans MongoDB ?');" class="archive-migrate"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="button-secondary button-compact" type="submit"><i class="bi bi-arrow-repeat"></i> Importer / réessayer les rapports locaux</button></form>
+      {% if archived_reports %}<div class="table-responsive"><table class="table data-table align-middle mb-0"><thead><tr><th>Date d’audit</th><th>Type</th><th>Cible</th><th>Risque</th><th>Identifiant</th><th>Actions</th></tr></thead><tbody>
+      {% for archived in archived_reports %}<tr><td>{{ archived.audit_date.strftime('%Y-%m-%d %H:%M') if archived.audit_date else '—' }} UTC</td><td>{{ 'Comparatif' if archived.report_type == 'comparative' else 'Individuel' }}</td><td>{{ archived.target_url or (archived.target_urls|join(', ')) }}</td><td>{{ archived.risk_score if archived.risk_score is not none else 'N/A' }}/100</td><td class="mono">{{ archived.report_id[:12] }}</td><td><div class="archive-actions"><a class="text-link" target="_blank" rel="noopener" href="{{ url_for('archived_report', report_id=archived.report_id) }}">Voir</a><a class="text-link" href="{{ url_for('archived_report_pdf', report_id=archived.report_id) }}">PDF</a><form method="post" action="{{ url_for('delete_archived_report', report_id=archived.report_id) }}" onsubmit="return confirm('Supprimer cette copie MongoDB ? Le rapport local restera conservé.');"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="archive-delete" type="submit">Supprimer</button></form></div></td></tr>{% endfor %}
+      </tbody></table></div>{% else %}<p class="database-empty">Aucun rapport ne correspond au filtre. Les audits locaux peuvent être importés avec le bouton ci-dessus.</p>{% endif %}
+      {% endif %}
+    {% else %}
+      <p class="database-notice">{{ mongo_error }}</p>
+      <code>$env:MONGODB_URI = "mongodb://localhost:27017"</code>
+      <code>$env:WEBGUARD_ADMIN_TOKEN = "remplacer-par-un-secret-aleatoire-d-au-moins-32-caracteres"</code>
+      <p class="database-hint">La base n’est pas présentée comme connectée tant qu’un ping réel n’a pas réussi. Le jeton administrateur doit contenir au moins 32 caractères. Configurez ces variables côté serveur puis redémarrez Flask. Aucun identifiant MongoDB ni jeton administrateur n’est envoyé au navigateur. Les rapports locaux restent disponibles et pourront être importés après connexion.</p>
+    {% endif %}
+  </div>
+</section>
+<div class="reports-toolbar"><span class="reports-count">{{ jobs|length }} AUDIT{{ '' if jobs|length == 1 else 'S' }} TERMINÉ{{ '' if jobs|length == 1 else 'S' }}</span></div>
+{% if jobs %}
+  {% for job in jobs %}{% set scores = job.results|selectattr('score', 'ne', none)|map(attribute='score')|list %}
+<section class="report-group panel">
+    <header class="report-group-heading"><div><h2>RAPPORT COMPARATIF</h2><small class="mono">AUDIT {{ job.id[:12] }} · ARCHIVE {{ 'OK' if job.archive_status == 'saved' else 'EN ATTENTE' }}</small></div><div class="report-actions"><a class="icon-button" href="{{ url_for('global_report', audit_id=job.id) }}" target="_blank" rel="noopener" title="Voir le rapport comparatif" aria-label="Voir le rapport comparatif"><i class="bi bi-box-arrow-up-right"></i></a><a class="icon-button" href="{{ url_for('global_report', audit_id=job.id, download=1) }}" title="Télécharger le rapport HTML" aria-label="Télécharger le rapport HTML"><i class="bi bi-download"></i></a><a class="icon-button pdf-download" href="{{ url_for('global_report_pdf', audit_id=job.id) }}" title="Télécharger le PDF comparatif" aria-label="Télécharger le PDF comparatif">PDF</a></div></header>
+    {% if job.archive_status != 'saved' and job.archive_error %}<p class="database-notice archive-pending-notice">{{ job.archive_error }}</p>{% endif %}
+    <div class="report-row global-report-row">
+      <div class="report-site"><span class="report-site-icon"><i class="bi bi-bar-chart-line"></i></span><span><strong>Comparaison globale des sites</strong><small>{{ job.total }} site{{ '' if job.total == 1 else 's' }} · HTML</small></span></div>
+      <div class="report-meta"><span class="report-cell-label">Note moyenne</span>{% if scores %}{{ (scores|sum / scores|length)|round(1) }}/100{% else %}N/A{% endif %}</div>
+      <div class="report-meta"><span class="report-cell-label">Sites</span>{{ job.total }}</div>
+      <div class="report-meta"><span class="report-cell-label">Généré</span>{{ job.finished_at[:16].replace('T', ' ') if job.finished_at else job.created_at[:16].replace('T', ' ') }} UTC</div>
+      <div class="report-row-actions"><a class="text-link" href="{{ url_for('global_report', audit_id=job.id) }}" target="_blank" rel="noopener">Voir le rapport <i class="bi bi-arrow-up-right"></i></a><a class="text-link" href="{{ url_for('global_report_pdf', audit_id=job.id) }}">PDF</a></div>
+    </div>
+    {% for result in job.results %}<div class="report-row">
+      <div class="report-site"><span class="report-site-icon"><i class="bi bi-globe2"></i></span><span><strong>{{ result.initial_url }}</strong><small>Résultat individuel · HTML</small></span></div>
+      <div class="report-meta"><span class="report-cell-label">Note de sécurité</span>{% if result.score is not none %}{{ result.score|round|int }}/100{% else %}N/A{% endif %}</div>
+      <div class="report-meta"><span class="report-cell-label">Statut HTTP</span>{{ result.status_code if result.status_code is not none else 'N/A' }}</div>
+      <div class="report-meta"><span class="report-cell-label">Généré</span>{{ job.finished_at[:16].replace('T', ' ') if job.finished_at else job.created_at[:16].replace('T', ' ') }} UTC</div>
+      <div class="report-row-actions"><a class="icon-button" href="{{ url_for('site_report', audit_id=job.id, index=loop.index) }}" target="_blank" rel="noopener" title="Voir le rapport individuel" aria-label="Voir le rapport individuel"><i class="bi bi-box-arrow-up-right"></i></a><a class="icon-button" href="{{ url_for('site_report', audit_id=job.id, index=loop.index, download=1) }}" title="Télécharger le rapport HTML" aria-label="Télécharger le rapport individuel HTML"><i class="bi bi-download"></i></a><a class="icon-button pdf-download" href="{{ url_for('site_report_pdf', audit_id=job.id, index=loop.index) }}" title="Télécharger le PDF individuel" aria-label="Télécharger le PDF individuel">PDF</a></div>
+    </div>{% endfor %}
+  </section>
+  {% endfor %}
+{% else %}<section class="panel report-empty"><i class="bi bi-file-earmark-bar-graph"></i><strong>Aucun rapport généré</strong><span>Les rapports HTML individuels et comparatifs apparaîtront à la fin d’un audit.</span><a class="button-primary button-compact" href="{{ url_for('new_audit') }}"><i class="bi bi-plus-lg"></i> Lancer un audit</a></section>{% endif %}
+{% endblock %}

@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Nouvel audit{% endblock %}
+{% block breadcrumb %}Nouvel audit{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><div class="eyebrow"><span class="eyebrow-line"></span> AUDIT DE CONFIGURATION</div><h1>Nouvel audit de sécurité</h1><p>Vérifiez les en-têtes HTTP, les cookies, les redirections et la configuration TLS.</p></div>
+  <span class="scope-label">REQUÊTES PASSIVES UNIQUEMENT</span>
+</section>
+<section class="audit-layout">
+  <form class="panel audit-form" id="audit-form" enctype="multipart/form-data">
+    <div class="form-section-title"><span class="step-number">01</span><div><h2>Sites à analyser</h2><p>Saisissez une URL par ligne ou importez une liste au format texte.</p></div></div>
+    <label class="form-label" for="urls">Adresses URL</label>
+    <textarea id="urls" name="urls" class="form-control url-input" rows="6" placeholder="https://example.org&#10;http://example.net" spellcheck="false" autocomplete="url" aria-describedby="url-hint"></textarea>
+    <div class="input-hint" id="url-hint"><i class="bi bi-info-circle"></i> HTTPS est utilisé si le schéma est omis. Jusqu’à 30 sites par audit.</div>
+    <div class="file-drop" id="file-drop">
+      <input class="visually-hidden" type="file" id="file" name="file" accept=".txt,text/plain">
+      <span class="file-icon"><i class="bi bi-file-earmark-arrow-up"></i></span>
+      <span class="file-copy"><strong>Déposez un fichier TXT ou parcourez vos fichiers</strong><small>UTF-8 · une URL par ligne · 64 Ko maximum</small></span>
+      <label class="file-choose" for="file">Choisir un fichier</label>
+      <span class="file-name" id="file-name" aria-live="polite"></span>
+    </div>
+    <div class="audit-scope"><i class="bi bi-shield-check"></i><span><strong>Contrôles passifs de configuration</strong><small>Requêtes GET standard. Vérification TLS activée; les valeurs des cookies ne sont jamais conservées.</small></span></div>
+    <div class="form-footer"><span class="form-error" id="form-error" role="alert"></span><button class="button-primary" type="submit" id="start-audit"><i class="bi bi-play-fill"></i> LANCER L’AUDIT</button></div>
+  </form>
+  <aside class="audit-side">
+    <article class="panel mini-panel"><div class="eyebrow">CONTRÔLES EFFECTUÉS</div><ul class="audit-check-list"><li><i class="bi bi-check2"></i> En-têtes de sécurité HTTP</li><li><i class="bi bi-check2"></i> Attributs Secure, HttpOnly et SameSite</li><li><i class="bi bi-check2"></i> Certificat et protocole TLS</li><li><i class="bi bi-check2"></i> Divulgation de version serveur</li><li><i class="bi bi-check2"></i> Redirection HTTP vers HTTPS</li></ul></article>
+    <article class="panel mini-panel"><div class="eyebrow">EXÉCUTION</div><div class="worker-meta"><div><small>DÉLAI D’ATTENTE</small><strong>8 secondes</strong></div><div><small>ANALYSES SIMULTANÉES</small><strong>Jusqu’à 5</strong></div></div></article>
+  </aside>
+</section>
+<section class="panel progress-panel" id="audit-progress" aria-live="polite" hidden>
+  <div class="progress-head"><div><div class="eyebrow">ÉTAT DE L’AUDIT</div><h2>Progression de l’analyse</h2></div><span class="progress-engine"><span class="scan-pulse"></span><span id="progress-engine-label">ANALYSE EN COURS</span></span></div>
+  <div class="progress progress-track"><div class="progress-bar" id="progress-bar" role="progressbar" style="width: 0%" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div></div>
+  <div class="progress-meta"><span id="progress-count">0 site terminé sur 0</span><span id="progress-state">En attente des résultats de l’audit.</span></div>
+  <div class="progress-stats"><div class="progress-stat"><span>SITES TERMINÉS</span><strong id="completed-count">0</strong></div><div class="progress-stat"><span>SITES EN ATTENTE</span><strong id="pending-count">0</strong></div><div class="progress-stat"><span>CONTRÔLES EFFECTUÉS</span><strong id="checks-count">0</strong></div></div>
+  <div class="progress-sites" id="completed-sites"></div>
+  <div class="progress-result" id="progress-result" hidden></div>
+</section>
+{% endblock %}

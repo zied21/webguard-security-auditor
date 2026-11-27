@@ -1,0 +1,17 @@
+.venv/
+__pycache__/
+*.py[cod]
+# Local audit history, generated reports, and test data can contain target details.
+instance/
+.test-audit-storage/
+reports/
+*.log
+*.pdf
+
+# Local secrets and machine-specific configuration.
+.env
+.env.*
+!.env.example
+
+# Generated report from the original CLI.
+rapport_audit.html

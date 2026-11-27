@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% block title %}Résultats de l’audit{% endblock %}
+{% block breadcrumb %}Résultats{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><div class="eyebrow"><span class="eyebrow-line"></span> AUDIT DE CONFIGURATION</div><h1>Résultats de l’audit</h1><p>{{ job.created_at[:16].replace('T', ' ') }} UTC <span class="mono">·</span> {{ results|length }} site{{ '' if results|length == 1 else 's' }} analysé{{ '' if results|length == 1 else 's' }}</p></div>
+  {% if job.status == 'completed' %}<a class="button-secondary" href="{{ url_for('global_report', audit_id=job.id) }}" target="_blank" rel="noopener"><i class="bi bi-file-earmark-bar-graph"></i> Rapport comparatif</a>{% else %}<span class="status-badge status-warning">{{ 'EN COURS' if job.status == 'running' else 'ÉCHEC' }}</span>{% endif %}
+</section>
+{% if job.status == 'running' %}<section class="panel loading-state"><span class="scan-pulse"></span><strong>Analyse en cours</strong><span>Actualisez cette page pour consulter les résultats disponibles.</span></section>{% elif job.error %}<section class="error-panel"><i class="bi bi-exclamation-circle"></i> {{ job.error }}</section>{% endif %}
+{% for result in results %}
+<section class="result-summary panel" id="site-{{ loop.index }}">
+  <div>
+    <div class="result-domain"><span class="domain-icon"><i class="bi bi-globe2"></i></span><div><div class="eyebrow">WEBSITE {{ '%02d'|format(loop.index) }}</div><h2>{{ result.initial_url }}</h2><p>FINAL URL <span>{{ result.final_url or 'Unavailable' }}</span></p></div></div>
+    <div class="result-status-line"><div class="result-meta"><span>HTTP <strong class="mono">{{ result.status_code if result.status_code is not none else 'N/A' }}</strong></span><span>{{ result.redirects|length }} redirect{{ '' if result.redirects|length == 1 else 's' }}</span><span>{{ job.created_at[:16].replace('T', ' ') }} UTC</span></div>
+      {% if result.error %}<span class="status-badge status-fail"><i class="bi bi-x-circle"></i> UNREACHABLE</span>{% elif result.score is not none and result.score >= 80 %}<span class="status-badge status-pass"><i class="bi bi-shield-check"></i> SECURE</span>{% elif result.score is not none %}<span class="status-badge status-warning"><i class="bi bi-exclamation-triangle"></i> NEEDS ATTENTION</span>{% else %}<span class="status-badge status-na">NOT SCORED</span>{% endif %}</div>
+    {% if result.error %}<div class="result-error">{{ result.error }}</div>{% endif %}
+  </div>
+  <div class="result-score-wrap"><div class="score-ring" {% if result.score is not none %}style="--score: {{ result.score }}; --score-color: {{ '#00E5A0' if result.score >= 80 else '#FFB547' }}"{% else %}style="--score: 0; --score-color: #8494AD"{% endif %}><span class="score-ring-value">{{ result.score|round|int if result.score is not none else '—' }}<small>{% if result.score is not none %}/100{% endif %}</small></span></div><span class="score-label"><strong>Security score</strong><small>WEIGHTED AUDIT</small></span></div>
+</section>
+
+{% set http_names = ['Redirection HTTP vers HTTPS', 'HSTS', 'Content-Security-Policy', 'X-Content-Type-Options', 'Referrer-Policy', 'Protection contre les frames'] %}
+<details class="result-section panel" open>
+  <summary><span class="section-summary-main"><span class="section-icon"><i class="bi bi-globe2"></i></span><span class="section-title"><strong>HTTP SECURITY</strong><small>Headers, framing policy and HTTPS redirect</small></span></span><span class="section-summary-end"><span class="status-badge status-na">{{ http_names|length }} CHECKS</span><i class="bi bi-chevron-down"></i></span></summary>
+  <div class="section-content"><div class="table-responsive"><table class="check-table"><thead><tr><th>Control</th><th>Status</th><th>Technical detail</th><th>Recommendation</th></tr></thead><tbody>
+    {% for check in result.checks if check.name in http_names %}<tr><td>{{ check.name }}</td><td><span class="status-chip {% if check.status == 'PASS' %}status-pass{% elif check.status == 'FAIL' %}status-fail{% elif check.status in ['PARTIAL', 'WARNING'] %}status-warning{% else %}status-na{% endif %}">{{ 'WARNING' if check.status == 'PARTIAL' else check.display_status }}</span></td><td>{{ check.detail }}</td><td>{% if check.status in recommendation_statuses %}<span class="recommendation">{{ check.recommendation }}</span>{% else %}<span class="muted-copy">—</span>{% endif %}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if result.redirects %}<div class="eyebrow">REDIRECT CHAIN</div><div class="redirect-list">{% for redirect in result.redirects %}<div class="redirect-row"><span>HTTP {{ redirect.status_code }}</span><span>{{ redirect.url }}</span><span>{{ redirect.location }}</span></div>{% endfor %}</div>{% endif %}</div>
+</details>
+
+<details class="result-section panel">
+  <summary><span class="section-summary-main"><span class="section-icon icon-orange"><i class="bi bi-info-circle"></i></span><span class="section-title"><strong>INFORMATION DISCLOSURE</strong><small>Server identity and software version exposure</small></span></span><span class="section-summary-end"><i class="bi bi-chevron-down"></i></span></summary>
+  <div class="section-content"><div class="disclosure-grid">
+    {% for name, disclosure in result.disclosures.items() %}<article class="disclosure-item"><div><strong>{{ name }}</strong><small>{{ disclosure.value or 'Header not present' }}</small></div><span class="status-chip {% if disclosure.status == 'WARNING' %}status-warning{% else %}status-pass{% endif %}">{{ 'VERSION EXPOSED' if disclosure.has_version else ('DISCLOSED' if disclosure.value else 'PASS') }}</span>{% if disclosure.value %}<p>{{ disclosure.recommendation }}</p>{% endif %}</article>{% endfor %}
+  </div></div>
+</details>
+
+<details class="result-section panel">
+  <summary><span class="section-summary-main"><span class="section-icon icon-green"><i class="bi bi-key"></i></span><span class="section-title"><strong>COOKIE SECURITY</strong><small>Cookie flags; values are never stored or rendered</small></span></span><span class="section-summary-end"><span class="status-badge status-na">{{ result.cookies|length }} COOKIES</span><i class="bi bi-chevron-down"></i></span></summary>
+  <div class="section-content">{% if result.cookies %}<div class="table-responsive"><table class="table cookie-table align-middle"><thead><tr><th>Cookie name</th><th>Secure</th><th>HttpOnly</th><th>SameSite</th></tr></thead><tbody>{% for cookie in result.cookies %}<tr><td class="mono">{{ cookie.name }}</td><td><span class="status-chip {{ 'status-pass' if cookie.secure else 'status-fail' }}">{{ 'PASS' if cookie.secure else 'FAIL' }}</span></td><td><span class="status-chip {{ 'status-pass' if cookie.httponly else 'status-fail' }}">{{ 'PASS' if cookie.httponly else 'FAIL' }}</span></td><td><span class="status-chip {{ 'status-pass' if cookie.samesite else 'status-fail' }}">{{ cookie.samesite or 'MISSING' }}</span></td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted-copy">No Set-Cookie headers were observed.</p>{% endif %}</div>
+</details>
+
+<details class="result-section panel">
+  <summary><span class="section-summary-main"><span class="section-icon icon-green"><i class="bi bi-shield-lock"></i></span><span class="section-title"><strong>TLS SECURITY</strong><small>Certificate chain, domain identity and negotiated protocol</small></span></span><span class="section-summary-end"><span class="status-badge {{ 'status-pass' if result.tls and result.tls.ok else ('status-fail' if result.tls else 'status-na') }}">{{ 'VALIDATED' if result.tls and result.tls.ok else ('FAILED' if result.tls else 'NOT APPLICABLE') }}</span><i class="bi bi-chevron-down"></i></span></summary>
+  <div class="section-content">{% if result.tls and result.tls.ok %}<div class="tls-grid"><div class="tls-fact"><span>CERTIFICATE VALIDITY</span><strong class="status-chip status-pass">PASS · VERIFIED</strong></div><div class="tls-fact"><span>EXPIRES</span><strong>{{ result.tls.not_after or 'Unavailable' }}</strong></div><div class="tls-fact"><span>DOMAIN VERIFICATION</span><strong>{{ 'Verified' if result.tls.hostname_verified else 'Failed' }}</strong></div><div class="tls-fact"><span>ISSUER</span><strong>{{ result.tls.issuer or 'Unavailable' }}</strong></div><div class="tls-fact"><span>SUBJECT</span><strong>{{ result.tls.subject or 'Unavailable' }}</strong></div><div class="tls-fact"><span>NEGOTIATED TLS</span><strong>{{ result.tls.version or 'Unavailable' }}</strong></div></div>{% elif result.tls %}<p class="tls-error">{{ result.tls.error or 'TLS validation failed.' }}</p>{% else %}<p class="muted-copy">TLS is not applicable to the final HTTP URL.</p>{% endif %}</div>
+</details>
+<div class="result-footer"><a href="{{ url_for('site_report', audit_id=job.id, index=loop.index) }}" class="text-link" target="_blank" rel="noopener"><i class="bi bi-file-earmark-text"></i> Ouvrir le rapport HTML individuel</a></div>
+</section>
+{% endfor %}
+{% endblock %}

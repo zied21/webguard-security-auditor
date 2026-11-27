@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Audits{% endblock %}
+{% block breadcrumb %}Audits{% endblock %}
+{% block content %}
+<section class="page-heading">
+  <div><div class="eyebrow"><span class="eyebrow-line"></span> AUDITS DE CONFIGURATION</div><h1>Audits réalisés</h1><p>Consultez les résultats individuels et les rapports comparatifs générés après chaque analyse.</p></div>
+  <a class="button-primary" href="{{ url_for('new_audit') }}"><i class="bi bi-plus-lg"></i> Nouvel audit</a>
+</section>
+
+<section class="panel table-panel" id="recent-audits">
+  <div class="panel-heading table-heading"><div><div class="eyebrow">HISTORIQUE</div><h2>Sites analysés</h2></div></div>
+  {% if recent %}
+  <div class="table-responsive"><table class="table data-table align-middle mb-0"><thead><tr><th>Site web</th><th>Note</th><th>HTTP</th><th>Date</th><th>État</th><th></th></tr></thead><tbody>
+  {% for item in recent %}<tr><td><span class="site-cell"><span class="site-icon"><i class="bi bi-globe"></i></span><span><strong>{{ item.url }}</strong></span></span></td><td>{% if item.score is not none %}<span class="score-pill {{ 'score-good' if item.score >= 80 else 'score-risk' }}">{{ item.score|round|int }}<small>/100</small></span>{% else %}<span class="muted-copy">N/A</span>{% endif %}</td><td><span class="http-code {{ 'http-ok' if item.status_code and item.status_code < 400 else 'muted-copy' }}">{{ item.status_code if item.status_code else '—' }}</span></td><td><span class="table-date">{{ item.created_at[:16].replace('T', ' ') }} UTC</span></td><td>{% if item.error %}<span class="status-badge status-fail">INJOIGNABLE</span>{% elif item.score is not none and item.score >= 80 %}<span class="status-badge status-pass">CONFORME</span>{% else %}<span class="status-badge status-warning">À CORRIGER</span>{% endif %}</td><td><a class="icon-action" href="{{ url_for('audit_results', audit_id=item.audit_id) }}" aria-label="Voir les résultats" title="Voir les résultats"><i class="bi bi-arrow-up-right"></i></a></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% else %}<div class="empty-table"><span class="empty-icon"><i class="bi bi-inboxes"></i></span><strong>Aucun audit réalisé</strong><span>Les résultats individuels et comparatifs apparaîtront ici après un audit.</span><a href="{{ url_for('new_audit') }}" class="text-link">Lancer un audit <i class="bi bi-arrow-right"></i></a></div>{% endif %}
+</section>
+{% endblock %}
