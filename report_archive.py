@@ -117,9 +117,16 @@ class ReportArchive:
                 "updated_at": datetime.now(timezone.utc),
             })
 
+        inserted = 0
         for document in docs:
-            self.reports.replace_one({"report_id": document["report_id"]}, document, upsert=True)
-        return len(docs)
+            result = self.reports.update_one(
+                {"report_id": document["report_id"]},
+                {"$setOnInsert": document},
+                upsert=True,
+            )
+            if result.upserted_id is not None:
+                inserted += 1
+        return inserted
 
     def search(self, query: str = "", report_type: str = "all", sort: str = "date", direction: str = "desc") -> list[dict[str, Any]]:
         from pymongo import DESCENDING
@@ -143,6 +150,9 @@ class ReportArchive:
         selector = {"report_id": report_id}
         projection = None if include_content else {"generated_report_content": 0}
         return self.reports.find_one(selector, projection)
+
+    def audit_ids(self) -> set[str]:
+        return set(self.reports.distinct("audit_id"))
 
     def get_for_audit(self, audit_id: str, report_type: str, site_index: int | None = None) -> dict[str, Any] | None:
         report_id = _stable_report_id(audit_id, report_type, site_index)

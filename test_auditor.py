@@ -1,10 +1,12 @@
 import unittest
+import re
 from unittest.mock import patch
 from types import SimpleNamespace
 
 from auditor import WEIGHTS, _cookie_records, _disclosure_records, _header_checks, _score, normalize_url
 from html_report import write_report
 from models import Check, SiteAudit
+from pdf_report import build_pdf_report
 
 
 class AuditorTests(unittest.TestCase):
@@ -55,6 +57,35 @@ class AuditorTests(unittest.TestCase):
         self.assertIn("Comparaison", document)
         self.assertIn("https://one.example", document)
         self.assertIn("https://two.example", document)
+
+    def test_html_and_pdf_share_report_sections_and_long_rows_wrap(self):
+        from tempfile import TemporaryDirectory
+        from pathlib import Path
+
+        long_url = "https://example.org/" + "security-path-" * 35
+        result = SiteAudit(
+            initial_url=long_url,
+            final_url=long_url,
+            score=72.5,
+            status_code=200,
+            checks=[Check("HSTS", "FAIL", "Missing policy. " * 140, 10, 0)],
+            cookies=[{"name": "session", "secure": True, "httponly": True, "samesite": "lax"}],
+            disclosures={"Server": {"value": "nginx", "has_version": False, "recommendation": "Hide the server banner."}},
+            tls={"ok": True, "version": "TLSv1.3", "subject": "example.org", "issuer": "Example CA", "hostname_verified": True},
+        )
+        with TemporaryDirectory() as directory:
+            html_path = Path(directory) / "report.html"
+            write_report([result], str(html_path))
+            html = html_path.read_text(encoding="utf-8")
+        pdf = build_pdf_report([result])
+
+        for section in ("Contrôles de sécurité", "Cookies", "Connexion TLS", "Divulgation d’informations", "Redirections"):
+            self.assertIn(section, html)
+        self.assertIn("Recommandation</th>", html)
+        self.assertTrue(pdf.startswith(b"%PDF-"))
+        self.assertIn(b"/Font", pdf)
+        pages = len(re.findall(rb"/Type\s*/Page\b", pdf))
+        self.assertGreaterEqual(pages, 2)
 
     def test_cookie_parser_discards_cookie_values(self):
         raw_headers = SimpleNamespace(headers=SimpleNamespace(getlist=lambda _: ["session=private-value; Secure; HttpOnly; SameSite=Lax"]))

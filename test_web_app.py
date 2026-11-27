@@ -1,8 +1,10 @@
 import io
 import json
+import re
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -99,6 +101,19 @@ class WebAppTests(unittest.TestCase):
         self.assertEqual(reports_page.status_code, 200)
         self.assertIn("RAPPORT COMPARATIF".encode("utf-8"), reports_page.data)
         reports_page.close()
+        generated_html = self.client.get(f"/reports/{audit_id}/global")
+        generated_pdf = self.client.get(f"/reports/{audit_id}/global.pdf")
+        self.assertEqual(generated_html.status_code, 200)
+        self.assertIn(b"Comparaison des sites", generated_html.data)
+        for section in ("Contrôles de sécurité", "Cookies", "Connexion TLS", "Divulgation d’informations", "Redirections"):
+            self.assertIn(section.encode(), generated_html.data)
+        self.assertEqual(generated_pdf.status_code, 200)
+        self.assertEqual(generated_pdf.mimetype, "application/pdf")
+        self.assertTrue(generated_pdf.data.startswith(b"%PDF-"))
+        self.assertIn("attachment", generated_pdf.headers.get("Content-Disposition", ""))
+        self.assertIn(b"/Font", generated_pdf.data)
+        generated_html.close()
+        generated_pdf.close()
         for path in (
             f"/reports/{audit_id}/global",
             f"/reports/{audit_id}/site/1",
@@ -108,6 +123,74 @@ class WebAppTests(unittest.TestCase):
                 response = self.client.get(path)
                 self.assertEqual(response.status_code, 200)
                 response.close()
+
+    def test_public_archive_view_and_pdf_download_need_no_admin_token(self):
+        class Archive:
+            document = {
+                "report_id": "a" * 32,
+                "audit_id": "b" * 32,
+                "audit_date": datetime.now(timezone.utc),
+                "report_type": "individual",
+                "target_url": "https://example.org",
+                "target_urls": ["https://example.org"],
+                "scan_results": [{"initial_url": "https://example.org", "final_url": "https://example.org", "status_code": 200, "score": 88.0, "checks": [], "disclosures": {}, "tls": {}}],
+                "generated_report_content": "<!doctype html><title>Archived test report</title>",
+                "risk_score": 12.0,
+                "score": 88.0,
+                "site_count": 1,
+            }
+
+            def ping(self):
+                return None
+
+            def search(self, *args):
+                return [self.document]
+
+            def audit_ids(self):
+                return {self.document["audit_id"]}
+
+            def get(self, report_id):
+                return self.document if report_id == self.document["report_id"] else None
+
+        self.app.extensions["webguard_report_archive"] = Archive()
+        page = self.client.get("/reports")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"https://example.org", page.data)
+        self.assertNotIn(b'name="admin_token"', page.data)
+        self.assertNotIn(b"WEBGUARD_ADMIN_TOKEN", page.data)
+
+        html = self.client.get(f"/database/reports/{'a' * 32}")
+        self.assertEqual(html.status_code, 200)
+        self.assertIn("text/html", html.content_type)
+        pdf = self.client.get(f"/database/reports/{'a' * 32}.pdf")
+        self.assertEqual(pdf.status_code, 200)
+        self.assertEqual(pdf.mimetype, "application/pdf")
+        self.assertTrue(pdf.data.startswith(b"%PDF-"))
+        self.assertIn("attachment", pdf.headers.get("Content-Disposition", ""))
+
+    def test_archive_mutations_require_admin_and_csrf(self):
+        self.app.config["WEBGUARD_ADMIN_TOKEN"] = "test-admin-token-that-is-long-enough-123456"
+        unauthorized_delete = self.client.post(f"/database/reports/{'a' * 32}/delete")
+        unauthorized_migration = self.client.post("/database/migrate")
+        self.assertEqual(unauthorized_delete.status_code, 403)
+        self.assertEqual(unauthorized_migration.status_code, 403)
+
+        login_page = self.client.get("/admin/login")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', login_page.data).group(1).decode()
+        rejected = self.client.post("/admin/login", data={"csrf": csrf, "admin_token": "wrong"})
+        self.assertEqual(rejected.status_code, 302)
+        self.assertTrue(rejected.headers["Location"].endswith("/admin/login"))
+        login_page = self.client.get("/admin/login")
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', login_page.data).group(1).decode()
+        accepted = self.client.post("/admin/login", data={"csrf": csrf, "admin_token": self.app.config["WEBGUARD_ADMIN_TOKEN"]})
+        self.assertEqual(accepted.status_code, 302)
+        cookie = accepted.headers.get("Set-Cookie", "")
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        self.assertNotIn(self.app.config["WEBGUARD_ADMIN_TOKEN"], cookie)
+        reports = self.client.get("/reports")
+        self.assertIn("Session administrateur".encode(), reports.data)
+        self.assertNotIn(self.app.config["WEBGUARD_ADMIN_TOKEN"].encode(), reports.data)
 
 
 if __name__ == "__main__":

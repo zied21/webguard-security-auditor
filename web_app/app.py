@@ -7,14 +7,17 @@ import os
 import re
 import secrets
 import threading
+import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from flask import Flask, abort, flash, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask.sessions import SessionInterface, SessionMixin
+from werkzeug.datastructures import CallbackDict
 
 from auditor import audit_site, normalize_url
 from html_report import write_report
@@ -26,6 +29,54 @@ from report_archive import ReportArchive
 logger = logging.getLogger(__name__)
 AUDIT_ID_PATTERN = re.compile(r"^[0-9a-f]{32}$")
 MAX_UPLOAD_BYTES = 64 * 1024
+
+
+class _ServerSession(CallbackDict, SessionMixin):
+    def __init__(self, initial: dict[str, Any] | None = None, sid: str | None = None):
+        def on_update(_: dict[str, Any]) -> None:
+            self.modified = True
+
+        super().__init__(initial, on_update)
+        self.sid = sid
+        self.modified = False
+        self.new = sid is None
+
+
+class _ServerSessionInterface(SessionInterface):
+    """Opaque browser cookie with session values held in this server process."""
+
+    session_class = _ServerSession
+
+    def open_session(self, app: Flask, request):
+        sid = request.cookies.get(self.get_cookie_name(app))
+        if sid:
+            store = app.extensions["webguard_sessions"]
+            lock = app.extensions["webguard_sessions_lock"]
+            with lock:
+                saved = store.get(sid)
+                if saved:
+                    values, expires = saved
+                    if expires is None or expires > time.time():
+                        return self.session_class(dict(values), sid)
+                    store.pop(sid, None)
+        return self.session_class()
+
+    def save_session(self, app: Flask, session_obj, response) -> None:
+        cookie_name = self.get_cookie_name(app)
+        store = app.extensions["webguard_sessions"]
+        lock = app.extensions["webguard_sessions_lock"]
+        if not session_obj:
+            if session_obj.modified and session_obj.sid:
+                with lock:
+                    store.pop(session_obj.sid, None)
+                response.delete_cookie(cookie_name, path=self.get_cookie_path(app), domain=self.get_cookie_domain(app), secure=self.get_cookie_secure(app), httponly=self.get_cookie_httponly(app), samesite=self.get_cookie_samesite(app))
+            return
+        if session_obj.new or session_obj.sid is None:
+            session_obj.sid = secrets.token_urlsafe(32)
+        expires = self.get_expiration_time(app, session_obj)
+        with lock:
+            store[session_obj.sid] = (dict(session_obj), expires.timestamp() if expires else None)
+        response.set_cookie(cookie_name, session_obj.sid, expires=expires, httponly=self.get_cookie_httponly(app), domain=self.get_cookie_domain(app), path=self.get_cookie_path(app), secure=self.get_cookie_secure(app), samesite=self.get_cookie_samesite(app))
 RECOMMENDATIONS = {
     "Redirection HTTP vers HTTPS": "Configurez une redirection permanente HTTP vers HTTPS et vérifiez la destination finale.",
     "HSTS": "Ajoutez Strict-Transport-Security avec un max-age adapté; activez includeSubDomains uniquement après vérification.",
@@ -52,12 +103,12 @@ def _create_report_files(
     report_dir.mkdir(parents=True, exist_ok=True)
     global_path = report_dir / f"global_{audit_id}.html"
     if not preserve_existing or not global_path.is_file():
-        write_report(results, str(global_path))
+        write_report(results, str(global_path), job.get("finished_at") or job.get("created_at"))
     html_by_key = {"comparative": global_path.read_text(encoding="utf-8")}
     for index, result in enumerate(results, start=1):
         site_path = report_dir / f"site_{audit_id}_{index}.html"
         if not preserve_existing or not site_path.is_file():
-            write_report([result], str(site_path))
+            write_report([result], str(site_path), job.get("finished_at") or job.get("created_at"))
         html_by_key[f"individual:{index}"] = site_path.read_text(encoding="utf-8")
     return html_by_key
 
@@ -161,13 +212,19 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         WEBGUARD_ADMIN_TOKEN=os.environ.get("WEBGUARD_ADMIN_TOKEN", ""),
         SESSION_COOKIE_HTTPONLY=True,
         SESSION_COOKIE_SAMESITE="Lax",
+        SESSION_COOKIE_SECURE=os.environ.get("WEBGUARD_COOKIE_SECURE", "0").lower() in {"1", "true", "yes"},
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=8),
     )
     if test_config:
         app.config.update(test_config)
 
+    app.session_interface = _ServerSessionInterface()
+
     storage = Path(app.config["AUDIT_STORAGE"])
     storage.mkdir(parents=True, exist_ok=True)
     app.extensions["webguard_lock"] = threading.RLock()
+    app.extensions["webguard_sessions"] = {}
+    app.extensions["webguard_sessions_lock"] = threading.RLock()
     app.extensions["webguard_executor"] = ThreadPoolExecutor(max_workers=app.config["AUDIT_JOB_WORKERS"])
     app.extensions["webguard_report_archive"] = None
     app.extensions["webguard_mongo_connected"] = False
@@ -343,6 +400,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
     def reports():
         archive = _connect_report_archive(app)
         archived_reports = []
+        archived_audit_ids: set[str] = set()
         mongo_connected = False
         if archive is not None:
             try:
@@ -358,8 +416,8 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
                 direction = request.args.get("direction", "desc")
                 if direction not in {"asc", "desc"}:
                     direction = "desc"
-                if archive_admin_authenticated():
-                    archived_reports = archive.search(query, report_type, sort, direction)
+                archived_audit_ids = archive.audit_ids()
+                archived_reports = archive.search(query, report_type, sort, direction)
             except Exception as error:
                 logger.error("Could not access MongoDB report archive (%s)", type(error).__name__)
                 app.extensions["webguard_mongo_connected"] = False
@@ -369,7 +427,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         return render_template(
             "reports.html",
             active_page="reports",
-            jobs=[job for job in all_jobs() if job.get("status") == "completed"],
+            jobs=[job for job in all_jobs() if job.get("status") == "completed" and job.get("id") not in archived_audit_ids],
             mongo_enabled=mongo_connected,
             mongo_error=app.extensions.get("webguard_mongo_error", ""),
             archived_reports=archived_reports,
@@ -378,23 +436,35 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
             report_sort=request.args.get("sort", "date"),
             csrf=csrf,
             archive_notice=app.extensions.pop("webguard_archive_notice", ""),
-            admin_token_configured=len(app.config["WEBGUARD_ADMIN_TOKEN"]) >= 32,
             admin_authenticated=archive_admin_authenticated(),
             report_direction=request.args.get("direction", "desc") if request.args.get("direction") in {"asc", "desc"} else "desc",
         )
 
     @app.post("/database/login")
     def database_login():
+        return redirect(url_for("admin_login"))
+
+    @app.route("/admin/login", methods=["GET", "POST"])
+    def admin_login():
+        if request.method == "GET":
+            return render_template("admin_login.html", csrf=csrf_token(), active_page="reports")
         if not valid_csrf():
             abort(400, description="Jeton CSRF invalide")
         configured_token = app.config["WEBGUARD_ADMIN_TOKEN"] if len(app.config["WEBGUARD_ADMIN_TOKEN"]) >= 32 else ""
         supplied_token = request.form.get("admin_token", "")
         if configured_token and len(supplied_token) <= 512 and secrets.compare_digest(supplied_token, configured_token):
+            session.clear()
+            session.sid = None
+            session.new = True
+            session.modified = True
+            session.permanent = True
             session["reports_admin"] = True
-            flash("Accès à la gestion des rapports autorisé pour cette session.", "success")
+            csrf_token()
+            flash("Session administrateur ouverte.", "success")
         else:
             session.pop("reports_admin", None)
-            flash("Authentification invalide ou WEBGUARD_ADMIN_TOKEN non configuré.", "warning")
+            flash("Authentification invalide.", "warning")
+            return redirect(url_for("admin_login"))
         return redirect(url_for("reports"))
 
     @app.post("/database/logout")
@@ -437,7 +507,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/database/reports/<report_id>")
     def archived_report(report_id: str):
-        require_archive_admin()
         if not re.fullmatch(r"[0-9a-f]{32}", report_id):
             abort(404)
         archive = _connect_report_archive(app)
@@ -454,7 +523,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/database/reports/<report_id>.pdf")
     def archived_report_pdf(report_id: str):
-        require_archive_admin()
         if not re.fullmatch(r"[0-9a-f]{32}", report_id):
             abort(404)
         archive = _connect_report_archive(app)
@@ -519,7 +587,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/database/reports/<audit_id>/global")
     def archived_global_report(audit_id: str):
-        require_archive_admin()
         archive = _connect_report_archive(app)
         if archive is None or not AUDIT_ID_PATTERN.fullmatch(audit_id):
             abort(404)
@@ -534,7 +601,6 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
 
     @app.get("/database/reports/<audit_id>/site/<int:index>")
     def archived_site_report(audit_id: str, index: int):
-        require_archive_admin()
         archive = _connect_report_archive(app)
         if archive is None or not AUDIT_ID_PATTERN.fullmatch(audit_id) or index < 1:
             abort(404)

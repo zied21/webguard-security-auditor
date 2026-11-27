@@ -1,0 +1,21 @@
+{% extends "base.html" %}
+{% block title %}Administration · WebGuard{% endblock %}
+{% block breadcrumb %}Administration{% endblock %}
+{% block content %}
+<section class="admin-login-shell">
+  <div class="admin-login-card panel">
+    <span class="admin-login-mark"><i class="bi bi-shield-lock"></i></span>
+    <div class="eyebrow"><span class="eyebrow-line"></span> ACCÈS RESTREINT</div>
+    <h1>Administration de l’archive</h1>
+    <p>Authentifiez-vous pour gérer les rapports archivés et importer les audits locaux.</p>
+    {% with messages = get_flashed_messages(with_categories=true) %}{% for category, message in messages %}<p class="archive-flash archive-flash-{{ category }}" role="alert">{{ message }}</p>{% endfor %}{% endwith %}
+    <form method="post" action="{{ url_for('admin_login') }}" class="admin-login-form">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label for="admin-token">Identifiant administrateur</label>
+      <input id="admin-token" type="password" name="admin_token" maxlength="512" autocomplete="current-password" required autofocus>
+      <button class="button-primary" type="submit"><i class="bi bi-unlock"></i> Ouvrir une session sécurisée</button>
+    </form>
+    <a class="admin-back-link" href="{{ url_for('reports') }}"><i class="bi bi-arrow-left"></i> Retour aux rapports</a>
+  </div>
+</section>
+{% endblock %}
