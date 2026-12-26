@@ -192,6 +192,57 @@ class WebAppTests(unittest.TestCase):
         self.assertIn("Session administrateur".encode(), reports.data)
         self.assertNotIn(self.app.config["WEBGUARD_ADMIN_TOKEN"].encode(), reports.data)
 
+    def test_reports_page_hides_mongodb_archive_status_when_connected_or_disconnected(self):
+        forbidden_texts = [
+            "ARCHIVE DES RAPPORTS",
+            "audit_db.reports",
+            "Archive indisponible",
+            "Archive momentanément indisponible",
+            "Les rapports locaux restent consultables",
+            "Stockage persistant actif",
+            "Connectée",
+        ]
+
+        # Disconnected state
+        disconnected_page = self.client.get("/reports")
+        self.assertEqual(disconnected_page.status_code, 200)
+        for text in forbidden_texts:
+            self.assertNotIn(text.encode("utf-8"), disconnected_page.data)
+        disconnected_page.close()
+
+        # Connected state
+        class Archive:
+            document = {
+                "report_id": "c" * 32,
+                "audit_id": "d" * 32,
+                "audit_date": datetime.now(timezone.utc),
+                "report_type": "individual",
+                "target_url": "https://connected.example",
+                "target_urls": ["https://connected.example"],
+                "scan_results": [],
+                "generated_report_content": "<!doctype html><title>Connected test report</title>",
+                "risk_score": 10.0,
+                "score": 90.0,
+                "site_count": 1,
+            }
+
+            def ping(self):
+                return None
+
+            def search(self, *args):
+                return [self.document]
+
+            def audit_ids(self):
+                return {self.document["audit_id"]}
+
+        self.app.extensions["webguard_report_archive"] = Archive()
+        connected_page = self.client.get("/reports")
+        self.assertEqual(connected_page.status_code, 200)
+        self.assertIn(b"https://connected.example", connected_page.data)
+        for text in forbidden_texts:
+            self.assertNotIn(text.encode("utf-8"), connected_page.data)
+        connected_page.close()
+
 
 if __name__ == "__main__":
     unittest.main()
